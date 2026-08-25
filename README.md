@@ -2,8 +2,9 @@
 
 A multi-tenant project management SaaS (a mini Linear/Trello): organizations
 sign up, invite teammates, and manage work on a Kanban board. Currently at
-**milestones 1–3 complete** — auth + multi-tenancy + projects/tasks/comments/
-activity, with Postgres row-level security live (see [Roadmap](#roadmap)).
+**milestones 1–4 complete** — Go API (auth, multi-tenancy, projects/tasks/
+comments/activity, Postgres RLS) plus the Next.js Kanban frontend
+(see [Roadmap](#roadmap)).
 
 ## Stack
 
@@ -17,7 +18,7 @@ activity, with Postgres row-level security live (see [Roadmap](#roadmap)).
 
 ## Quickstart
 
-Prereqs: Go 1.25+, PostgreSQL 14+ running locally, `psql` on PATH.
+Prereqs: Go 1.25+, Node 22+, PostgreSQL 14+ running locally, `psql` on PATH.
 
 1. **Provision the database (once, as superuser).** This creates a
    `taskflow` database and two roles — `taskflow_owner` (runs migrations,
@@ -25,6 +26,7 @@ Prereqs: Go 1.25+, PostgreSQL 14+ running locally, `psql` on PATH.
    subject to row-level security):
 
    ```powershell
+   cd server
    # generate two passwords
    -join ((48..57)+(65..90)+(97..122) | Get-Random -Count 24 | % {[char]$_})
 
@@ -32,26 +34,38 @@ Prereqs: Go 1.25+, PostgreSQL 14+ running locally, `psql` on PATH.
        -v owner_pw='<password 1>' -v app_pw='<password 2>'
    ```
 
-2. **Configure.** Copy `.env.example` to `.env` and fill in the two role
-   passwords and a long random `JWT_SECRET` (≥ 32 bytes).
+2. **Configure.** Copy `server/.env.example` to `server/.env` and fill in the
+   two role passwords and a long random `JWT_SECRET` (≥ 32 bytes).
 
 3. **Migrate** (connects as `taskflow_owner` via `MIGRATE_DATABASE_URL`):
 
    ```powershell
+   cd server
    go run ./cmd/api -migrate
    ```
 
-4. **Run the API** (connects as `taskflow_app` via `DATABASE_URL`):
+4. **Run the API** (terminal 1 — connects as `taskflow_app`):
 
    ```powershell
+   cd server
    go run ./cmd/api
    # taskflow api listening addr=:8080 env=dev
    ```
 
-5. **Smoke-test.** Open [requests.http](requests.http) in VS Code with the
-   REST Client extension and run the 40 requests top to bottom — they chain
-   signup → refresh rotation → token-reuse revocation → invites → RBAC →
-   projects/tasks/comments/activity, each annotating its expected status.
+5. **Run the web app** (terminal 2):
+
+   ```powershell
+   cd web
+   npm install   # first time only
+   npm run dev
+   # http://localhost:3000 — /api/* is proxied to :8080
+   ```
+
+6. **Smoke-test.** Open [server/requests.http](server/requests.http) in VS
+   Code with the REST Client extension and run the 40 requests top to bottom
+   — they chain signup → refresh rotation → token-reuse revocation → invites
+   → RBAC → projects/tasks/comments/activity, each annotating its expected
+   status.
 
 Run the unit tests any time with `go test ./...`.
 
@@ -59,6 +73,7 @@ Run the unit tests any time with `go test ./...`.
 app-role connection string:
 
 ```powershell
+cd server
 $env:TASKFLOW_TEST_DATABASE_URL = (your DATABASE_URL from .env)
 go test ./internal/db/ -run TestRLSTenantIsolation -v
 ```
@@ -192,22 +207,35 @@ permissions is a one-file read.
 ## Project structure
 
 ```
-cmd/api/            main: wiring, -migrate flag, graceful shutdown
-internal/config/    env + .env loading, fail-fast validation
-internal/db/        pool, migration runner, WithTx / WithOrgTx (RLS plumbing)
-internal/auth/      JWT manager, bcrypt, refresh-token store, auth handlers
-internal/middleware/ Bearer authn, org resolver (membership), RequireRole
-internal/orgs/      orgs, members, invites: stores + handlers
-internal/projects/  project CRUD + archive
-internal/tasks/     task CRUD, Kanban status, assignee/due date, filters
-internal/comments/  task comment threads
-internal/activity/  activity recording (in mutation txs) + feed
-internal/httpx/     JSON/error envelope, validation, Optional[T], pagination
-internal/ctxinfo/   request-scoped identity (user, org, role)
-internal/secrets/   random token generation
-migrations/         golang-migrate SQL (embedded in the binary)
-scripts/            one-time db_setup.sql (roles + database)
-requests.http       REST Client smoke suite (40 chained requests)
+server/                      Go API (chi + pgx + golang-migrate)
+  cmd/api/                   main: wiring, -migrate flag, graceful shutdown
+  internal/config/           env + .env loading, fail-fast validation
+  internal/db/               pool, migration runner, WithTx / WithOrgTx (RLS plumbing)
+  internal/auth/             JWT manager, bcrypt, refresh-token store, auth handlers
+  internal/middleware/       Bearer authn, org resolver (membership), RequireRole
+  internal/orgs/             orgs, members, invites: stores + handlers
+  internal/projects/         project CRUD + archive
+  internal/tasks/            task CRUD, Kanban status, assignee/due date, filters
+  internal/comments/         task comment threads
+  internal/activity/         activity recording (in mutation txs) + feed
+  internal/httpx/            JSON/error envelope, validation, Optional[T], pagination
+  internal/ctxinfo/          request-scoped identity (user, org, role)
+  internal/secrets/          random token generation
+  migrations/                golang-migrate SQL (embedded in the binary)
+  scripts/                   one-time db_setup.sql (roles + database)
+  requests.http              REST Client smoke suite (40 chained requests)
+
+web/                         Next.js 16 + TypeScript + Tailwind 4
+  src/app/
+    (auth)/                  /login, /signup
+    (dashboard)/orgs/[orgId] dashboard, projects, board, members
+    invite/[token]           invite acceptance
+    proxy.ts                 edge route guard (Next 16's renamed middleware)
+  src/features/<domain>/     api.ts + hooks.ts + components/ per domain
+  src/components/            ui/ (primitives), layout/ (sidebar, topbar), shared/
+  src/lib/                   api-client (refresh-on-401), token, utils
+  src/types/                 API types mirroring the Go DTOs
+  next.config.ts             /api/* proxy → Go service (API_URL)
 ```
 
 Activity entries are written in the same transaction as the mutation they
@@ -221,7 +249,7 @@ audit trail can never disagree with the data. Status moves carry
 - [x] **M1** Auth, orgs, memberships, invites, RBAC, RLS plumbing
 - [x] **M2** Projects + tasks CRUD, Kanban statuses — RLS policies live
 - [x] **M3** Comments + activity log
-- [ ] **M4** Next.js frontend: login, dashboard, Kanban board (dnd-kit)
+- [x] **M4** Next.js frontend: login, dashboard, Kanban board (dnd-kit)
 - [ ] **M5** Real-time board updates (WebSocket or SSE)
 - [ ] **M6** Search/filter, pagination, email invites via Resend, dark mode
 - [ ] **M7** Deploy (Fly.io + Vercel), README architecture diagram

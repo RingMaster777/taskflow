@@ -38,7 +38,7 @@ export default function OrgDashboardPage() {
     <div className="mx-auto max-w-6xl space-y-6">
       <header>
         <h1 className="text-lg font-semibold text-slate-900">{org?.name ?? "Dashboard"}</h1>
-        <p className="text-sm text-slate-500">Here's what's happening across your projects.</p>
+        <p className="text-sm text-slate-500">Here&apos;s what&apos;s happening across your projects.</p>
       </header>
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">

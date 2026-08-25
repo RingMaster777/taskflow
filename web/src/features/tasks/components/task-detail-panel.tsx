@@ -3,7 +3,11 @@
 // Right-hand drawer: edit a task's fields, discuss it, or delete it.
 // Field edits send only the changed keys; clearing assignee/due sends an
 // explicit null (see TaskPatch) which the backend maps to SQL NULL.
-import { useEffect, useState } from "react";
+//
+// Form state initializes from the task at mount; callers pass key={task.id}
+// so opening a different task remounts the drawer instead of re-syncing
+// props into state (and clobbering in-progress edits on refetch).
+import { useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -36,14 +40,6 @@ export function TaskDetailPanel({
   const [status, setStatus] = useState(task.status);
   const [assignee, setAssignee] = useState(task.assignee_id ?? "");
   const [dueDate, setDueDate] = useState(toDateInputValue(task.due_date));
-
-  useEffect(() => {
-    setTitle(task.title);
-    setDescription(task.description ?? "");
-    setStatus(task.status);
-    setAssignee(task.assignee_id ?? "");
-    setDueDate(toDateInputValue(task.due_date));
-  }, [task]);
 
   function save() {
     const patch: Record<string, string | null> = {};

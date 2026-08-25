@@ -99,6 +99,7 @@ export default function BoardPage() {
       <TaskCreateModal projectId={projectId} open={creating} onClose={() => setCreating(false)} />
       {selectedTask && (
         <TaskDetailPanel
+          key={selectedTask.id}
           task={selectedTask}
           projectId={projectId}
           onClose={() => setSelected(null)}

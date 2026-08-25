@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
-import { EmptyState, Spinner } from "@/components/shared/states";
+import { Spinner } from "@/components/shared/states";
 import { roleAtLeast, useCreateInvite, useInvites, useMembers } from "@/features/orgs/hooks";
 import { useOrg } from "@/features/orgs/org-context";
 import { timeAgo } from "@/lib/utils";
