@@ -11,12 +11,12 @@ export function TaskCard({
   task,
   orgId,
   overlay = false,
-  onOpen,
+  onOpenTask,
 }: {
   task: Task;
   orgId: string;
   overlay?: boolean;
-  onOpen?: (task: Task) => void;
+  onOpenTask?: (task: Task) => void;
 }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: task.id });
   const { data: members } = useMembers(orgId);
@@ -29,7 +29,7 @@ export function TaskCard({
       ref={setNodeRef}
       {...attributes}
       {...listeners}
-      onClick={() => onOpen?.(task)}
+      onClick={() => onOpenTask?.(task)}
       className={cn(
         "cursor-grab rounded-lg border border-slate-200 bg-white p-3 shadow-sm transition-shadow",
         "hover:border-slate-300 hover:shadow active:cursor-grabbing",
