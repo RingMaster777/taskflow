@@ -1,0 +1,302 @@
+### TaskFlow API smoke suite — VS Code "REST Client" extension (humao.rest-client)
+###
+### Run the requests top to bottom; each captures what the next one needs.
+### To keep the refresh-cookie tests deterministic, disable the extension's
+### automatic cookie jar in .vscode/settings.json:
+###   { "rest-client.cookieJar.disabled": true }
+### (The suite passes cookies explicitly via captured Set-Cookie headers.)
+###
+### Expected results are noted per request — anything else is a bug.
+
+@base = http://localhost:8080
+
+### 1. Health — 200 {"status":"ok"}
+GET {{base}}/api/health
+
+### 2. Signup: Alice creates Acme — 201, sets refresh cookie
+# @name signupAlice
+POST {{base}}/api/auth/signup
+Content-Type: application/json
+
+{
+  "name": "Alice",
+  "email": "alice@example.com",
+  "password": "password123",
+  "org_name": "Acme"
+}
+
+> {%
+  client.global.set("alice", response.body.access_token);
+  client.global.set("org", response.body.org.id);
+  const raw = response.headers["set-cookie"];
+  client.global.set("alice_cookie", raw ? raw.split(";")[0] : "");
+%}
+
+### 3. Who am I — 200
+GET {{base}}/api/auth/me
+Authorization: Bearer {{alice}}
+
+### 4. Refresh: rotates the cookie — 200, new access token
+POST {{base}}/api/auth/refresh
+Cookie: {{alice_cookie}}
+
+> {%
+  client.global.set("alice", response.body.access_token);
+  const raw = response.headers["set-cookie"];
+  client.global.set("alice_cookie2", raw ? raw.split(";")[0] : "");
+%}
+
+### 5. Reuse the OLD refresh token — 401 token_reuse
+### (all of Alice's sessions were just revoked as a theft response)
+POST {{base}}/api/auth/refresh
+Cookie: {{alice_cookie}}
+
+### 6. Login again — 200 (fresh session after the revocation above)
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "password": "password123"
+}
+
+> {% client.global.set("alice", response.body.access_token); %}
+
+### 7. Bad password — 401 invalid_credentials
+POST {{base}}/api/auth/login
+Content-Type: application/json
+
+{
+  "email": "alice@example.com",
+  "password": "wrong-password"
+}
+
+### 8. My orgs — 200, Acme with role owner
+GET {{base}}/api/orgs
+Authorization: Bearer {{alice}}
+
+### 9. Invite Bob as member — 201, returns the raw token (dev convenience)
+POST {{base}}/api/orgs/{{org}}/invites
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "role": "member"
+}
+
+> {% client.global.set("invite_token", response.body.token); %}
+
+### 10. Duplicate invite — 409 invite_pending
+POST {{base}}/api/orgs/{{org}}/invites
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "email": "bob@example.com",
+  "role": "member"
+}
+
+### 11. Pending invites — 200
+GET {{base}}/api/orgs/{{org}}/invites
+Authorization: Bearer {{alice}}
+
+### 12. Bob signs up with his own org — 201
+POST {{base}}/api/auth/signup
+Content-Type: application/json
+
+{
+  "name": "Bob",
+  "email": "bob@example.com",
+  "password": "password123",
+  "org_name": "Bob Co"
+}
+
+> {%
+  client.global.set("bob", response.body.access_token);
+  client.global.set("bob_org", response.body.org.id);
+%}
+
+### 13. Bob accepts Alice's invite — 200 {org: Acme, role: member}
+POST {{base}}/api/invites/{{invite_token}}/accept
+Authorization: Bearer {{bob}}
+
+### 14. Acme roster now lists both — 200
+GET {{base}}/api/orgs/{{org}}/members
+Authorization: Bearer {{alice}}
+
+> {% client.global.set("bob_id", response.body.members[1].user_id); %}
+
+### 15. RBAC: Bob (member) cannot invite — 403 forbidden
+POST {{base}}/api/orgs/{{org}}/invites
+Authorization: Bearer {{bob}}
+Content-Type: application/json
+
+{
+  "email": "eve@example.com",
+  "role": "member"
+}
+
+### 16. Tenant isolation: Alice (not a member of Bob Co) — 404 org_not_found
+### (404, not 403, so the response doesn't reveal that Bob Co exists)
+GET {{base}}/api/orgs/{{bob_org}}/members
+Authorization: Bearer {{alice}}
+
+### 17. Unauthenticated — 401 missing_token
+GET {{base}}/api/orgs
+
+### 18. Malformed org ID — 400 invalid_org_id
+GET {{base}}/api/orgs/not-a-uuid/members
+Authorization: Bearer {{alice}}
+
+### 19. Logout revokes the rotated refresh token — 200
+POST {{base}}/api/auth/logout
+Cookie: {{alice_cookie2}}
+
+### 20. Refresh with the logged-out token — 401 invalid_refresh_token
+POST {{base}}/api/auth/refresh
+Cookie: {{alice_cookie2}}
+
+# ===========================================================================
+# Milestone 2 — projects, tasks, comments, activity (RLS live)
+# ===========================================================================
+
+### 21. Create a project — 201 (Alice is owner)
+POST {{base}}/api/orgs/{{org}}/projects
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "name": "Website Redesign",
+  "description": "Q4 refresh of the marketing site"
+}
+
+> {% client.global.set("project", response.body.project.id); %}
+
+### 22. RBAC: Bob (member) cannot create projects — 403 forbidden
+POST {{base}}/api/orgs/{{org}}/projects
+Authorization: Bearer {{bob}}
+Content-Type: application/json
+
+{
+  "name": "Sneaky Project"
+}
+
+### 23. List projects — 200
+GET {{base}}/api/orgs/{{org}}/projects
+Authorization: Bearer {{alice}}
+
+### 24. Alice creates a task assigned to Bob with a due date — 201
+POST {{base}}/api/orgs/{{org}}/projects/{{project}}/tasks
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "title": "Design new homepage",
+  "description": "Hero, nav, and footer",
+  "assignee_id": "{{bob_id}}",
+  "due_date": "2026-09-30"
+}
+
+> {% client.global.set("task1", response.body.task.id); %}
+
+### 25. Bob (plain member) creates a task — 201 (task work is member-level)
+POST {{base}}/api/orgs/{{org}}/projects/{{project}}/tasks
+Authorization: Bearer {{bob}}
+Content-Type: application/json
+
+{
+  "title": "Set up analytics"
+}
+
+> {% client.global.set("task2", response.body.task.id); %}
+
+### 26. List the board's tasks — 200, both in todo
+GET {{base}}/api/orgs/{{org}}/projects/{{project}}/tasks
+Authorization: Bearer {{alice}}
+
+### 27. Filter by assignee — 200, only Bob's task
+GET {{base}}/api/orgs/{{org}}/projects/{{project}}/tasks?assignee={{bob_id}}
+Authorization: Bearer {{alice}}
+
+### 28. Kanban move: drag to Done — 200, status done
+PATCH {{base}}/api/orgs/{{org}}/tasks/{{task1}}
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "status": "done"
+}
+
+### 29. Clear the due date (null vs absent) — 200, due_date null
+PATCH {{base}}/api/orgs/{{org}}/tasks/{{task1}}
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "due_date": null
+}
+
+### 30. Assign a non-member — 422 assignee_not_member
+PATCH {{base}}/api/orgs/{{org}}/tasks/{{task2}}
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "assignee_id": "{{bob_org}}"
+}
+
+### 31. Task in a different org's project — 404 project_not_found
+POST {{base}}/api/orgs/{{org}}/projects/00000000-0000-0000-0000-000000000000/tasks
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "title": "Ghost task"
+}
+
+### 32. Get one task — 200
+GET {{base}}/api/orgs/{{org}}/tasks/{{task1}}
+Authorization: Bearer {{alice}}
+
+### 33. Bob comments on the task — 201
+POST {{base}}/api/orgs/{{org}}/tasks/{{task1}}/comments
+Authorization: Bearer {{bob}}
+Content-Type: application/json
+
+{
+  "body": "Shipped the hero section — looks great."
+}
+
+### 34. Comment thread — 200
+GET {{base}}/api/orgs/{{org}}/tasks/{{task1}}/comments
+Authorization: Bearer {{alice}}
+
+### 35. Activity feed — 200: creates, the status move, updates, actor names
+GET {{base}}/api/orgs/{{org}}/activity
+Authorization: Bearer {{alice}}
+
+### 36. Archive the project — 200
+PATCH {{base}}/api/orgs/{{org}}/projects/{{project}}
+Authorization: Bearer {{alice}}
+Content-Type: application/json
+
+{
+  "archived": true
+}
+
+### 37. Default list hides archived — 200, empty projects array
+GET {{base}}/api/orgs/{{org}}/projects
+Authorization: Bearer {{alice}}
+
+### 38. Include archived — 200, one project
+GET {{base}}/api/orgs/{{org}}/projects?archived=true
+Authorization: Bearer {{alice}}
+
+### 39. Delete a task — 200
+DELETE {{base}}/api/orgs/{{org}}/tasks/{{task2}}
+Authorization: Bearer {{bob}}
+
+### 40. Deleted task is gone — 404 task_not_found
+GET {{base}}/api/orgs/{{org}}/tasks/{{task2}}
+Authorization: Bearer {{alice}}

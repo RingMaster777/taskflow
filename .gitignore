@@ -1,0 +1,19 @@
+# secrets / local config
+.env
+server/.env
+
+# go backend
+/server/bin/
+*.exe
+
+# frontend
+node_modules/
+/web/.next/
+/web/out/
+/web/next-env.d.ts
+
+# test & tooling artifacts
+*.out
+coverage.txt
+.DS_Store
+*.tsbuildinfo
